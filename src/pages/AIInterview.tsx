@@ -14,6 +14,7 @@ import {
   useParticipants,
 } from "@livekit/components-react";
 import { Track } from "livekit-client";
+import { generateInterviewQuestions } from "@/services/claudeService";
 
 // API Configuration
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:3001";
@@ -30,18 +31,146 @@ const AIInterview = () => {
   const [conversationUrl, setConversationUrl] = useState("");
   const [isLoading, setIsLoading] = useState(false);
   const [currentQuestion, setCurrentQuestion] = useState(0);
+  const [jobDetails, setJobDetails] = useState<{
+    jobTitle: string;
+    jobDescription: string;
+    jobPostingId: string;
+  } | null>(null);
+  const [questions, setQuestions] = useState<string[]>([
+    "Describe your experience with the core technologies required for this role.",
+    "How would you architect a scalable solution for the main challenges of this position?",
+    "Explain your approach to code quality, testing, and maintaining production systems.",
+  ]);
+  const [questionsLoading, setQuestionsLoading] = useState(false);
+  const [screenStream, setScreenStream] = useState<MediaStream | null>(null);
+  const [screenSharingEnabled, setScreenSharingEnabled] = useState(false);
+  const [tabChangeWarningCount, setTabChangeWarningCount] = useState(0);
+  const [interviewCancelled, setInterviewCancelled] = useState(false);
 
-  const questions = [
-    "Tell me about yourself and your professional background.",
-    "Can you describe a challenging project you worked on and how you overcame the obstacles?",
-    "How do you stay updated with the latest technologies in your field?",
-    "Describe a time when you had to work with a difficult team member. How did you handle it?",
-    "Where do you see yourself in the next 5 years?",
-    "What interests you most about this position and our company?",
-  ];
+  // Load job details from localStorage and generate questions using Claude
+  useEffect(() => {
+    const loadJobDetailsAndGenerateQuestions = async () => {
+      const jobTitle = localStorage.getItem("jobTitle") || "";
+      const jobDescription = localStorage.getItem("jobDescription") || "";
+      const jobPostingId = localStorage.getItem("jobPostingId") || "";
+      
+      if (jobTitle && jobDescription) {
+        setJobDetails({ jobTitle, jobDescription, jobPostingId });
+        
+        // Generate questions using Claude API
+        setQuestionsLoading(true);
+        try {
+          const result = await generateInterviewQuestions({
+            jobTitle,
+            jobDescription,
+            numberOfQuestions: 3,
+          });
+          
+          if (result.questions && result.questions.length > 0) {
+            setQuestions(result.questions);
+            toast.success("Interview questions generated based on job description!");
+          }
+          
+          if (result.error) {
+            console.warn("Question generation had issues:", result.error);
+            toast.info("Using standard interview questions as fallback.");
+          }
+        } catch (error) {
+          console.error("Failed to generate questions:", error);
+          toast.error("Failed to generate custom questions. Using standard questions.");
+        } finally {
+          setQuestionsLoading(false);
+        }
+      }
+    };
+
+    loadJobDetailsAndGenerateQuestions();
+  }, []);
+
+  // Track tab visibility changes and cursor movements
+  useEffect(() => {
+    if (!isRecording) return;
+
+    const handleVisibilityChange = () => {
+      if (document.hidden) {
+        // User switched tabs or minimized window
+        setTabChangeWarningCount((prev) => {
+          const newCount = prev + 1;
+          
+          if (newCount === 1) {
+            toast.warning("⚠️ Warning: Switching tabs is not allowed during the interview. This is your only warning.", {
+              duration: 5000,
+            });
+          } else if (newCount >= 2) {
+            toast.error("Interview cancelled due to violation of interview rules.", {
+              duration: 5000,
+            });
+            setInterviewCancelled(true);
+            endInterview();
+          }
+          
+          return newCount;
+        });
+      }
+    };
+
+    const handleBlur = () => {
+      if (isRecording && !document.hidden) {
+        // Window lost focus but tab is still visible
+        console.log("Window lost focus");
+      }
+    };
+
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    window.addEventListener("blur", handleBlur);
+
+    return () => {
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+      window.removeEventListener("blur", handleBlur);
+    };
+  }, [isRecording]);
+
+  // Request screen sharing before starting interview
+  const requestScreenShare = async (): Promise<boolean> => {
+    try {
+      const stream = await navigator.mediaDevices.getDisplayMedia({
+        video: {
+          displaySurface: "monitor", // Force entire screen sharing only
+          cursor: "always",
+        } as any,
+        audio: false,
+        preferCurrentTab: false,
+      } as any);
+
+      setScreenStream(stream);
+      setScreenSharingEnabled(true);
+
+      // Listen for when user stops sharing
+      stream.getVideoTracks()[0].addEventListener("ended", () => {
+        toast.error("Screen sharing stopped. Interview will be cancelled.");
+        setScreenSharingEnabled(false);
+        if (isRecording) {
+          endInterview();
+        }
+      });
+
+      toast.success("Screen sharing enabled. You can now start the interview.");
+      return true;
+    } catch (error) {
+      console.error("Error requesting screen share:", error);
+      toast.error("Screen sharing is required to start the interview. Please allow screen sharing and select 'Entire Screen'.");
+      return false;
+    }
+  };
 
   // Start interview session
   const startInterview = async () => {
+    // First request screen sharing
+    const screenShareGranted = await requestScreenShare();
+    if (!screenShareGranted) {
+      return;
+    }
+
     if (DEMO_MODE) {
       setIsRecording(true);
       toast.success("Demo mode: Interview started locally");
@@ -105,13 +234,26 @@ const AIInterview = () => {
       }
     }
 
+    // Stop screen sharing
+    if (screenStream) {
+      screenStream.getTracks().forEach((track) => track.stop());
+      setScreenStream(null);
+      setScreenSharingEnabled(false);
+    }
+
     setIsRecording(false);
     setToken("");
     setServerUrl("");
     setRoomName("");
     setConversationId("");
-    toast.success("Interview completed!");
-    setTimeout(() => navigate("/admin"), 2000);
+    
+    if (interviewCancelled) {
+      toast.error("Interview was cancelled due to violation of rules.");
+    } else {
+      toast.success("Interview completed!");
+    }
+    
+    setTimeout(() => navigate("/jobs"), 2000);
   };
 
   const nextQuestion = () => {
@@ -123,6 +265,16 @@ const AIInterview = () => {
 
   return (
     <div className="min-h-screen bg-background">
+      {/* Screen Sharing Indicator - Red border across entire screen */}
+      {isRecording && screenSharingEnabled && (
+        <>
+          <div className="fixed top-0 left-0 right-0 h-1 bg-red-600 z-50 animate-pulse"></div>
+          <div className="fixed top-0 left-0 right-0 bg-red-600 text-white text-center py-1 text-xs font-bold z-50 shadow-lg">
+            🔴 SCREEN SHARING ACTIVE - YOUR SCREEN IS BEING RECORDED
+          </div>
+        </>
+      )}
+      
       {/* Header */}
       <header className="border-b bg-card sticky top-0 z-10 shadow-soft">
         <div className="container mx-auto px-4 py-4 flex items-center justify-between">
@@ -133,20 +285,45 @@ const AIInterview = () => {
         </div>
       </header>
 
-      <div className="container max-w-6xl mx-auto px-4 py-8">
-        <Button variant="ghost" asChild className="mb-6">
-          <Link to="/jobs">
-            <ArrowLeft className="mr-2 h-4 w-4" />
-            Exit Interview
-          </Link>
-        </Button>
+      <div className="container max-w-full mx-auto px-4 py-4" style={{ marginTop: isRecording && screenSharingEnabled ? '1.5rem' : '0' }}>
+        <div className="max-w-7xl mx-auto">
+          <Button variant="ghost" asChild className="mb-4">
+            <Link to="/jobs">
+              <ArrowLeft className="mr-2 h-4 w-4" />
+              Exit Interview
+            </Link>
+          </Button>
 
-        {DEMO_MODE && !isRecording && (
-          <Alert className="mb-6 bg-amber-50 dark:bg-amber-950 border-amber-200 dark:border-amber-800">
-            <AlertCircle className="h-4 w-4 text-amber-600 dark:text-amber-400" />
-            <AlertDescription className="text-amber-800 dark:text-amber-200">
-              <strong>Demo Mode:</strong> Backend server not configured. Running with local camera only. 
-              Set <code className="text-xs bg-amber-100 dark:bg-amber-900 px-1 py-0.5 rounded">VITE_API_URL</code> to enable full features.
+          {jobDetails && (
+            <div className="mb-4 p-4 bg-primary/5 border border-primary/20 rounded-lg">
+              <h2 className="text-lg font-semibold mb-1">Interview for: {jobDetails.jobTitle}</h2>
+              <p className="text-sm text-muted-foreground">Job ID: {jobDetails.jobPostingId}</p>
+              {questionsLoading && (
+                <div className="mt-2 flex items-center gap-2 text-xs text-muted-foreground">
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                  Generating tailored questions using AI...
+                </div>
+              )}
+            </div>
+          )}
+
+          {DEMO_MODE && !isRecording && (
+            <Alert className="mb-4 bg-amber-50 dark:bg-amber-950 border-amber-200 dark:border-amber-800">
+              <AlertCircle className="h-4 w-4 text-amber-600 dark:text-amber-400" />
+              <AlertDescription className="text-amber-800 dark:text-amber-200">
+                <strong>Demo Mode:</strong> Backend server not configured. Running with local camera only. 
+                Set <code className="text-xs bg-amber-100 dark:bg-amber-900 px-1 py-0.5 rounded">VITE_API_URL</code> to enable full features.
+              </AlertDescription>
+            </Alert>
+          )}
+        </div>
+
+        {interviewCancelled && (
+          <Alert className="mb-4 bg-destructive/10 border-destructive/50">
+            <AlertCircle className="h-4 w-4 text-destructive" />
+            <AlertDescription className="text-destructive">
+              <strong>Interview Cancelled:</strong> You violated interview rules by switching tabs multiple times. 
+              The interview has been terminated.
             </AlertDescription>
           </Alert>
         )}
@@ -169,6 +346,7 @@ const AIInterview = () => {
               onNextQuestion={nextQuestion}
               onEndInterview={endInterview}
               conversationUrl={conversationUrl}
+              screenStream={screenStream}
             />
           </LiveKitRoom>
         ) : (
@@ -180,6 +358,8 @@ const AIInterview = () => {
             onStartInterview={startInterview}
             onNextQuestion={nextQuestion}
             onEndInterview={endInterview}
+            screenSharingEnabled={screenSharingEnabled}
+            screenStream={screenStream}
           />
         )}
       </div>
@@ -194,12 +374,14 @@ const InterviewRoom = ({
   onNextQuestion,
   onEndInterview,
   conversationUrl,
+  screenStream,
 }: {
   questions: string[];
   currentQuestion: number;
   onNextQuestion: () => void;
   onEndInterview: () => void;
   conversationUrl?: string;
+  screenStream: MediaStream | null;
 }) => {
   const { localParticipant } = useLocalParticipant();
   const participants = useParticipants();
@@ -217,19 +399,18 @@ const InterviewRoom = ({
   const aiAvatarParticipant = participants.find(p => p.identity !== localParticipant.identity);
 
   return (
-    <div className="grid lg:grid-cols-3 gap-6">
+    <div className="grid lg:grid-cols-4 gap-4 max-w-7xl mx-auto">
       <RoomAudioRenderer />
       
       {/* Video Section */}
-      <div className="lg:col-span-2 space-y-4">
+      <div className="lg:col-span-3 space-y-4">
         {/* AI Avatar Video */}
-        <Card>
-          <CardHeader>
-            <CardTitle>AI Avatar Interviewer</CardTitle>
-            <CardDescription>Interactive AI-powered interview session</CardDescription>
+        <Card className="border-2">
+          <CardHeader className="pb-3">
+            <CardTitle className="text-base">AI Avatar Interviewer</CardTitle>
           </CardHeader>
           <CardContent>
-            <div className="aspect-video bg-gradient-hero rounded-lg flex items-center justify-center mb-4 relative overflow-hidden">
+            <div className="aspect-video bg-gradient-hero rounded-lg flex items-center justify-center relative overflow-hidden shadow-lg">
               {aiAvatarParticipant ? (
                 <>
                   {/* Render AI Avatar's video track */}
@@ -245,8 +426,8 @@ const InterviewRoom = ({
                         className="w-full h-full object-cover"
                       />
                     ))}
-                  <div className="absolute top-4 right-4 bg-green-500 text-white px-3 py-1 rounded-full text-sm font-medium flex items-center gap-2 z-10">
-                    <span className="w-2 h-2 bg-white rounded-full animate-pulse"></span>
+                  <div className="absolute top-3 right-3 bg-green-500 text-white px-2 py-1 rounded-full text-xs font-medium flex items-center gap-1.5 z-10">
+                    <span className="w-1.5 h-1.5 bg-white rounded-full animate-pulse"></span>
                     Live
                   </div>
                 </>
@@ -259,30 +440,33 @@ const InterviewRoom = ({
                     allow="camera; microphone; fullscreen; display-capture; autoplay"
                     title="AI Avatar Interview"
                   />
-                  <div className="absolute top-4 right-4 bg-blue-500 text-white px-3 py-1 rounded-full text-sm font-medium flex items-center gap-2 z-10">
+                  <div className="absolute top-3 right-3 bg-blue-500 text-white px-2 py-1 rounded-full text-xs font-medium flex items-center gap-1.5 z-10">
                     <Loader2 className="w-3 h-3 animate-spin" />
-                    Connecting to AI...
+                    Connecting...
                   </div>
                 </>
               ) : (
                 <div className="absolute inset-0 bg-gradient-to-br from-primary/20 to-accent/20 backdrop-blur-sm">
                   <div className="absolute inset-0 flex items-center justify-center">
                     <div className="text-center text-white">
-                      <div className="w-32 h-32 bg-white/10 rounded-full flex items-center justify-center mx-auto mb-4 animate-pulse">
-                        <User className="h-16 w-16" />
+                      <div className="w-20 h-20 bg-white/10 rounded-full flex items-center justify-center mx-auto mb-3 animate-pulse">
+                        <User className="h-10 w-10" />
                       </div>
-                      <p className="text-lg font-medium">Waiting for AI Avatar...</p>
-                      <p className="text-sm opacity-90">The interview will start shortly</p>
+                      <p className="text-sm font-medium">Waiting for AI...</p>
                     </div>
                   </div>
                 </div>
               )}
-              <div className="absolute bottom-4 left-4 bg-black/50 text-white px-3 py-1 rounded text-sm z-10">
-                Question {currentQuestion + 1} of {questions.length}
+              <div className="absolute bottom-3 left-3 bg-black/50 text-white px-2 py-1 rounded text-xs z-10">
+                Question {currentQuestion + 1}/{questions.length}
               </div>
             </div>
+          </CardContent>
+        </Card>
 
-            {/* Controls */}
+        {/* Controls */}
+        <Card>
+          <CardContent className="pt-6">
             <div className="flex items-center justify-center gap-4">
               <Button
                 variant={!localParticipant.isMicrophoneEnabled ? "destructive" : "outline"}
@@ -311,29 +495,6 @@ const InterviewRoom = ({
             </div>
           </CardContent>
         </Card>
-
-        {/* Your Video Preview */}
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-base">Your Video</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className="aspect-video bg-muted rounded-lg overflow-hidden">
-              {tracks
-                .filter((track) => 
-                  track.participant.identity === localParticipant.identity &&
-                  track.source === Track.Source.Camera
-                )
-                .map((track) => (
-                  <VideoTrack 
-                    key={track.participant.sid} 
-                    trackRef={track}
-                    className="w-full h-full object-cover"
-                  />
-                ))}
-            </div>
-          </CardContent>
-        </Card>
       </div>
 
       {/* Instructions & Controls */}
@@ -356,6 +517,8 @@ const DemoInterviewRoom = ({
   onStartInterview,
   onNextQuestion,
   onEndInterview,
+  screenSharingEnabled,
+  screenStream,
 }: {
   questions: string[];
   currentQuestion: number;
@@ -364,6 +527,8 @@ const DemoInterviewRoom = ({
   onStartInterview: () => void;
   onNextQuestion: () => void;
   onEndInterview: () => void;
+  screenSharingEnabled: boolean;
+  screenStream: MediaStream | null;
 }) => {
   const [isMuted, setIsMuted] = useState(false);
   const [isVideoOff, setIsVideoOff] = useState(false);
@@ -413,48 +578,49 @@ const DemoInterviewRoom = ({
   };
 
   return (
-    <div className="grid lg:grid-cols-3 gap-6">
+    <div className="grid lg:grid-cols-4 gap-4 max-w-7xl mx-auto">
       {/* Video Section */}
-      <div className="lg:col-span-2 space-y-4">
+      <div className="lg:col-span-3 space-y-4">
         {/* AI Avatar Video */}
-        <Card>
-          <CardHeader>
-            <CardTitle>AI Avatar Interviewer</CardTitle>
-            <CardDescription>Interactive AI-powered interview session</CardDescription>
+        <Card className="border-2">
+          <CardHeader className="pb-3">
+            <CardTitle className="text-base">AI Avatar Interviewer</CardTitle>
           </CardHeader>
           <CardContent>
-            <div className="aspect-video bg-gradient-hero rounded-lg flex items-center justify-center mb-4 relative overflow-hidden">
+            <div className="aspect-video bg-gradient-hero rounded-lg flex items-center justify-center relative overflow-hidden shadow-lg">
               {isRecording ? (
                 <>
                   <div className="absolute inset-0 bg-gradient-to-br from-primary/20 to-accent/20 backdrop-blur-sm">
                     <div className="absolute inset-0 flex items-center justify-center">
                       <div className="text-center text-white">
-                        <div className="w-32 h-32 bg-white/10 rounded-full flex items-center justify-center mx-auto mb-4 animate-pulse">
-                          <User className="h-16 w-16" />
+                        <div className="w-20 h-20 bg-white/10 rounded-full flex items-center justify-center mx-auto mb-3 animate-pulse">
+                          <User className="h-10 w-10" />
                         </div>
-                        <p className="text-lg font-medium">AI Avatar Speaking...</p>
-                        <p className="text-sm opacity-90">Analyzing your responses</p>
+                        <p className="text-sm font-medium">AI Speaking...</p>
                       </div>
                     </div>
                   </div>
-                  <div className="absolute top-4 right-4 bg-destructive text-destructive-foreground px-3 py-1 rounded-full text-sm font-medium flex items-center gap-2 z-10">
-                    <span className="w-2 h-2 bg-white rounded-full animate-pulse"></span>
+                  <div className="absolute top-3 right-3 bg-destructive text-destructive-foreground px-2 py-1 rounded-full text-xs font-medium flex items-center gap-1.5 z-10">
+                    <span className="w-1.5 h-1.5 bg-white rounded-full animate-pulse"></span>
                     Live (Demo)
                   </div>
-                  <div className="absolute bottom-4 left-4 bg-black/50 text-white px-3 py-1 rounded text-sm z-10">
-                    Question {currentQuestion + 1} of {questions.length}
+                  <div className="absolute bottom-3 left-3 bg-black/50 text-white px-2 py-1 rounded text-xs z-10">
+                    Question {currentQuestion + 1}/{questions.length}
                   </div>
                 </>
               ) : (
                 <div className="text-white text-center">
-                  <User className="h-16 w-16 mx-auto mb-4" />
-                  <p className="text-lg font-medium">AI Avatar Ready</p>
-                  <p className="text-sm opacity-90">Click "Start Interview" when ready</p>
+                  <User className="h-12 w-12 mx-auto mb-3" />
+                  <p className="text-sm font-medium">AI Avatar Ready</p>
                 </div>
               )}
             </div>
+          </CardContent>
+        </Card>
 
-            {/* Controls */}
+        {/* Controls */}
+        <Card>
+          <CardContent className="pt-6">
             <div className="flex items-center justify-center gap-4">
               <Button
                 variant={isMuted ? "destructive" : "outline"}
@@ -483,31 +649,6 @@ const DemoInterviewRoom = ({
                 >
                   Next Question
                 </Button>
-              )}
-            </div>
-          </CardContent>
-        </Card>
-
-        {/* Your Video Preview */}
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-base">Your Video</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className="aspect-video bg-muted rounded-lg overflow-hidden flex items-center justify-center">
-              {isRecording ? (
-                <video
-                  id="demo-video"
-                  autoPlay
-                  muted
-                  playsInline
-                  className="w-full h-full object-cover"
-                />
-              ) : (
-                <div className="text-center text-muted-foreground">
-                  <Video className="h-8 w-8 mx-auto mb-2" />
-                  <p className="text-xs">Camera Preview</p>
-                </div>
               )}
             </div>
           </CardContent>
@@ -553,6 +694,8 @@ const InterviewSidebar = ({
           <div className="space-y-2">
             <h4 className="font-medium">Before you start:</h4>
             <ul className="text-sm text-muted-foreground space-y-1 list-disc list-inside">
+              <li className="font-semibold text-destructive">Screen sharing is mandatory</li>
+              <li className="font-semibold text-destructive">Do NOT switch tabs during interview</li>
               <li>Ensure good lighting</li>
               <li>Allow camera & microphone access</li>
               <li>Find a quiet space</li>
@@ -561,13 +704,21 @@ const InterviewSidebar = ({
             </ul>
           </div>
 
+          <Alert className="bg-amber-50 dark:bg-amber-950 border-amber-200 dark:border-amber-800">
+            <AlertCircle className="h-4 w-4 text-amber-600 dark:text-amber-400" />
+            <AlertDescription className="text-amber-800 dark:text-amber-200 text-xs">
+              <strong>Important:</strong> You must share your ENTIRE SCREEN (not a window or tab). 
+              Switching tabs will result in one warning. A second violation will cancel the interview immediately.
+            </AlertDescription>
+          </Alert>
+
           <div className="space-y-2">
             <h4 className="font-medium">Interview Format:</h4>
             <ul className="text-sm text-muted-foreground space-y-1 list-disc list-inside">
-              <li>{questions.length} AI-powered questions</li>
-              <li>Real-time interaction</li>
-              <li>Behavioral & technical topics</li>
-              <li>Duration: ~20-30 minutes</li>
+              <li>{questions.length} technical questions</li>
+              <li>Real-time AI interaction</li>
+              <li>Focus on technical depth</li>
+              <li>Duration: ~5 minutes</li>
             </ul>
           </div>
 
