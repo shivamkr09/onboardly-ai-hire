@@ -8,7 +8,7 @@ export interface ChatSession {
 }
 
 export async function createChatSession(appName: string, userId: string, payload: Record<string, any>): Promise<ChatSession> {
-  const response = await fetch(`http://localhost:8000/apps/${appName}/users/${userId}/sessions/s_123`, {
+  const response = await fetch(`${import.meta.env.VITE_CHAT_API_URL}/apps/${appName}/users/${userId}/sessions/s_123`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -28,7 +28,7 @@ export interface ChatMessage {
 }
 
 export async function sendChatMessage(appName: string, userId: string, sessionId: string, text: string): Promise<string> {
-  const response = await fetch('http://localhost:8000/run', {
+  const response = await fetch(`${import.meta.env.VITE_CHAT_API_URL}/run`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({

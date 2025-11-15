@@ -17,7 +17,7 @@ export async function applyForJob(payload: ApplicationPayload): Promise<Response
   formData.append('JobPostingId', payload.JobPostingId);
   formData.append('Resume', payload.Resume);
 
-  const response = await fetch('http://localhost:5090/api/Application/apply', {
+  const response = await fetch('https://onboardly-web-app-adeubbfrgghmb8e8.southindia-01.azurewebsites.net/api/Application/apply', {
     method: 'POST',
     body: formData,
   });

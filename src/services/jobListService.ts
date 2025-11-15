@@ -8,7 +8,7 @@ export interface JobPosting {
 }
 
 export async function fetchJobs(): Promise<JobPosting[]> {
-  const response = await fetch('http://localhost:5090/api/JobPosting', {
+  const response = await fetch('https://onboardly-web-app-adeubbfrgghmb8e8.southindia-01.azurewebsites.net/api/JobPosting', {
     headers: { 'accept': 'application/json' },
   });
   if (!response.ok) throw new Error('Failed to fetch jobs');

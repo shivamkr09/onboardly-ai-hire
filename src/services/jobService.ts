@@ -7,7 +7,7 @@ export interface PostJobPayload {
 }
 
 export async function postJob(payload: PostJobPayload): Promise<Response> {
-  const response = await fetch('http://localhost:5090/api/JobPosting/PostJob', {
+  const response = await fetch('https://onboardly-web-app-adeubbfrgghmb8e8.southindia-01.azurewebsites.net/api/JobPosting/PostJob', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
