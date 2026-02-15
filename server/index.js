@@ -8,6 +8,9 @@ dotenv.config();
 const app = express();
 const PORT = process.env.PORT || 3001;
 
+const transcriptStore = new Map();
+const recordingStore = new Map();
+
 // Middleware
 app.use(cors());
 app.use(express.json());
@@ -15,6 +18,24 @@ app.use(express.json());
 // Tavus API configuration
 const TAVUS_API_KEY = process.env.TAVUS_API_KEY;
 const TAVUS_API_URL = 'https://tavusapi.com/v2';
+const TAVUS_CALLBACK_URL = process.env.TAVUS_CALLBACK_URL;
+const TAVUS_RECORDING_AWS_ASSUME_ROLE_ARN = process.env.TAVUS_RECORDING_AWS_ASSUME_ROLE_ARN;
+const TAVUS_RECORDING_S3_BUCKET_REGION = process.env.TAVUS_RECORDING_S3_BUCKET_REGION;
+const TAVUS_RECORDING_S3_BUCKET_NAME = process.env.TAVUS_RECORDING_S3_BUCKET_NAME;
+const TAVUS_RECORDING_PUBLIC_BASE_URL = process.env.TAVUS_RECORDING_PUBLIC_BASE_URL;
+
+const getRecordingProperties = () => {
+  if (!TAVUS_RECORDING_AWS_ASSUME_ROLE_ARN || !TAVUS_RECORDING_S3_BUCKET_REGION || !TAVUS_RECORDING_S3_BUCKET_NAME) {
+    return null;
+  }
+
+  return {
+    enable_recording: true,
+    aws_assume_role_arn: TAVUS_RECORDING_AWS_ASSUME_ROLE_ARN,
+    recording_s3_bucket_region: TAVUS_RECORDING_S3_BUCKET_REGION,
+    recording_s3_bucket_name: TAVUS_RECORDING_S3_BUCKET_NAME,
+  };
+};
 
 // Helper function for Tavus API calls
 async function callTavusAPI(endpoint, method = 'GET', body = null) {
@@ -37,7 +58,8 @@ async function callTavusAPI(endpoint, method = 'GET', body = null) {
     throw new Error(`Tavus API error: ${response.status} - ${error}`);
   }
 
-  return response.json();
+  const text = await response.text();
+  return text ? JSON.parse(text) : {};
 }
 
 // Health check endpoint
@@ -128,10 +150,11 @@ app.post('/api/tavus/conversation', async (req, res) => {
         'You are a professional AI interviewer. Conduct a friendly but thorough interview.',
       custom_greeting: customGreeting || 
         'Hello! I\'m your AI interviewer today. I\'m excited to learn more about you and your experience. Shall we begin?',
+      callback_url: TAVUS_CALLBACK_URL,
       properties: {
         max_call_duration: 3600, // 1 hour max
         participant_left_timeout: 120, // 2 minutes
-        enable_recording: false,
+        ...getRecordingProperties(),
       },
     };
 
@@ -261,10 +284,11 @@ app.post('/api/interview/start', async (req, res) => {
       conversation_name: `Interview-${candidateName}-${Date.now()}`,
       conversational_context: conversationContext,
       custom_greeting: `Hello ${candidateName}! I'm excited to interview you today for the ${jobPosition || 'Software Engineer'} position. Let's have a great conversation. How are you doing today?`,
+      callback_url: TAVUS_CALLBACK_URL,
       properties: {
         max_call_duration: 3600,
         participant_left_timeout: 120,
-        enable_recording: true,
+        ...getRecordingProperties(),
       },
     };
 
@@ -284,6 +308,187 @@ app.post('/api/interview/start', async (req, res) => {
     console.error('Error starting interview:', error);
     res.status(500).json({
       error: 'Failed to start interview',
+      message: error.message,
+    });
+  }
+});
+
+app.post('/api/tavus/webhook', (req, res) => {
+  const { event_type: eventType, conversation_id: conversationId, properties } = req.body || {};
+
+  if (!eventType || !conversationId) {
+    return res.status(400).json({ error: 'Invalid webhook payload' });
+  }
+
+  if (eventType === 'application.transcription_ready') {
+    const transcript = properties?.transcript;
+    if (Array.isArray(transcript)) {
+      transcriptStore.set(conversationId, transcript);
+    }
+  }
+
+  if (eventType === 'application.recording_ready') {
+    recordingStore.set(conversationId, {
+      s3_key: properties?.s3_key,
+      properties,
+    });
+  }
+
+  return res.json({ status: 'ok' });
+});
+
+app.get('/api/tavus/conversation/:conversationId/transcript', async (req, res) => {
+  const { conversationId } = req.params;
+
+  // 1. Check in-memory webhook store first
+  const transcript = transcriptStore.get(conversationId);
+  if (transcript) {
+    console.log(`[Transcript] Returning cached transcript for ${conversationId}`);
+    return res.json({ conversationId, transcript });
+  }
+
+  // 2. Fallback: fetch directly from Tavus API
+  try {
+    console.log(`[Transcript] Webhook transcript not found for ${conversationId}, fetching from Tavus API...`);
+    const conversation = await callTavusAPI(`/conversations/${conversationId}`);
+
+    // Tavus returns transcript in the conversation details when status is "ended"
+    if (conversation.status === 'active') {
+      return res.status(202).json({ error: 'Conversation still active', status: conversation.status });
+    }
+
+    // Check for transcript in conversation response
+    if (conversation.transcript && Array.isArray(conversation.transcript) && conversation.transcript.length > 0) {
+      // Cache it for future requests
+      transcriptStore.set(conversationId, conversation.transcript);
+      console.log(`[Transcript] Got transcript from Tavus API for ${conversationId} (${conversation.transcript.length} entries)`);
+      return res.json({ conversationId, transcript: conversation.transcript });
+    }
+
+    // Try the dedicated transcript endpoint if available
+    try {
+      const transcriptData = await callTavusAPI(`/conversations/${conversationId}/transcript`);
+      if (transcriptData && (Array.isArray(transcriptData) || transcriptData.transcript)) {
+        const t = Array.isArray(transcriptData) ? transcriptData : transcriptData.transcript;
+        if (t && t.length > 0) {
+          transcriptStore.set(conversationId, t);
+          console.log(`[Transcript] Got transcript from Tavus transcript endpoint for ${conversationId}`);
+          return res.json({ conversationId, transcript: t });
+        }
+      }
+    } catch (e) {
+      console.log(`[Transcript] Tavus transcript endpoint not available: ${e.message}`);
+    }
+
+    // Conversation ended but transcript not yet ready
+    console.log(`[Transcript] Conversation ${conversationId} status: ${conversation.status}, transcript not yet available`);
+    return res.status(404).json({
+      error: 'Transcript not ready yet',
+      conversationStatus: conversation.status,
+      hint: 'Tavus may still be processing the transcript. Try again in a few seconds.',
+    });
+  } catch (error) {
+    console.error(`[Transcript] Error fetching from Tavus API:`, error.message);
+    return res.status(404).json({ error: 'Transcript not ready' });
+  }
+});
+
+app.get('/api/tavus/conversation/:conversationId/recording', (req, res) => {
+  const { conversationId } = req.params;
+  const recording = recordingStore.get(conversationId);
+
+  if (!recording) {
+    return res.status(404).json({ error: 'Recording not ready' });
+  }
+
+  const publicBase = TAVUS_RECORDING_PUBLIC_BASE_URL
+    || (TAVUS_RECORDING_S3_BUCKET_NAME && TAVUS_RECORDING_S3_BUCKET_REGION
+      ? `https://${TAVUS_RECORDING_S3_BUCKET_NAME}.s3.${TAVUS_RECORDING_S3_BUCKET_REGION}.amazonaws.com`
+      : null);
+
+  const recordingUrl = publicBase && recording.s3_key
+    ? `${publicBase.replace(/\/$/, '')}/${recording.s3_key}`
+    : null;
+
+  return res.json({
+    conversationId,
+    recording,
+    recordingUrl,
+  });
+});
+
+// Proxy Claude API calls (browser can't call Anthropic directly due to CORS)
+app.post('/api/claude/generate-questions', async (req, res) => {
+  try {
+    const { jobTitle, jobDescription, numberOfQuestions = 3 } = req.body;
+
+    if (!jobTitle || !jobDescription) {
+      return res.status(400).json({ error: 'jobTitle and jobDescription are required' });
+    }
+
+    const claudeApiKey = process.env.CLAUDE_API_KEY;
+    if (!claudeApiKey) {
+      return res.status(500).json({ error: 'Claude API key not configured on server' });
+    }
+
+    const prompt = `You are an expert technical interviewer conducting a technical screening interview. Based on the following job posting, generate exactly ${numberOfQuestions} highly technical, in-depth interview questions that will rigorously assess the candidate's technical expertise and hands-on experience for this specific role.
+
+Job Title: ${jobTitle}
+
+Job Description:
+${jobDescription}
+
+Critical Requirements:
+1. Generate exactly ${numberOfQuestions} questions - ALL QUESTIONS MUST BE TECHNICAL
+2. Focus EXCLUSIVELY on technical skills, tools, technologies, and frameworks mentioned in the job description
+3. Ask about specific technical implementations, architecture decisions, and problem-solving approaches
+4. Questions should require detailed technical explanations, not just yes/no answers
+5. Avoid generic behavioral questions - focus on technical depth
+6. Each question should test practical, hands-on knowledge, not just theory
+
+Return ONLY a valid JSON array of strings - no additional text, markdown, or formatting:
+["Question 1?", "Question 2?", "Question 3?", ...]`;
+
+    const response = await fetch('https://api.anthropic.com/v1/messages', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': claudeApiKey,
+        'anthropic-version': '2023-06-01',
+      },
+      body: JSON.stringify({
+        model: 'claude-sonnet-4-5',
+        max_tokens: 1024,
+        messages: [{ role: 'user', content: prompt }],
+      }),
+    });
+
+    if (!response.ok) {
+      const errorText = await response.text();
+      console.error('Claude API error:', errorText);
+      throw new Error(`Claude API error: ${response.status}`);
+    }
+
+    const data = await response.json();
+    const content = data.content[0].text;
+
+    let questions;
+    const jsonMatch = content.match(/\[[\s\S]*\]/);
+    if (jsonMatch) {
+      questions = JSON.parse(jsonMatch[0]);
+    } else {
+      questions = content
+        .split('\n')
+        .filter(line => line.trim().length > 0 && line.includes('?'))
+        .map(line => line.replace(/^[-*\d.)\s]+/, '').trim())
+        .slice(0, numberOfQuestions);
+    }
+
+    res.json({ questions: questions.slice(0, numberOfQuestions) });
+  } catch (error) {
+    console.error('Error generating questions via Claude:', error);
+    res.status(500).json({
+      error: 'Failed to generate questions',
       message: error.message,
     });
   }

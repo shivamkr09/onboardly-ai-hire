@@ -6,6 +6,7 @@ This project now features a **fully integrated AI Avatar Interview system** usin
 - **LiveKit** for real-time video/audio communication
 - **Tavus** for AI Avatar generation and conversation
 - **Backend API** for secure token generation and conversation management
+- **Interview Results** page with transcript + JSON log
 
 ## 🏗️ Architecture
 
@@ -26,6 +27,9 @@ This project now features a **fully integrated AI Avatar Interview system** usin
 │LiveKit│ │Tavus │
 │Video  │ │AI Bot│
 └─────┘  └──────┘
+
+         Transcript Webhooks
+            (Tavus -> API)
 ```
 
 ## 📋 Prerequisites
@@ -97,6 +101,14 @@ LIVEKIT_API_SECRET=your-livekit-api-secret
 TAVUS_API_KEY=your-tavus-api-key
 TAVUS_REPLICA_ID=your-replica-id
 
+# Tavus Webhook Callback (required for transcripts)
+# Use a public URL in production or a tunneling service in local dev
+# Example: https://abcd1234.ngrok-free.app/api/tavus/webhook
+TAVUS_CALLBACK_URL=https://your-public-url/api/tavus/webhook
+
+# Claude API Key (for generating interview questions server-side)
+CLAUDE_API_KEY=your-claude-api-key
+
 # Optional: Customize AI Interviewer Persona
 TAVUS_PERSONA_CONTEXT=You are a professional AI interviewer conducting technical and behavioral interviews. Be friendly, professional, and encouraging.
 ```
@@ -110,6 +122,11 @@ The frontend `.env` is already configured to point to `localhost:3001`. You can 
 VITE_API_URL=http://localhost:3001
 VITE_DEMO_MODE=false
 ```
+
+**Important (ngrok free tier):** ngrok may show a browser warning page (ERR_NGROK_6024),
+which causes Tavus webhooks and frontend API calls to return HTML instead of JSON.
+If that happens, keep `VITE_API_URL` on `http://localhost:3001` for local testing and
+use a paid ngrok plan or another tunnel that supports webhook delivery.
 
 ### Step 5: Start the Application
 
@@ -168,6 +185,11 @@ This will use local camera only, without LiveKit or Tavus.
    - Candidate clicks "End Interview"
    - Frontend calls `/api/tavus/conversation/:id/end`
    - Session closes, data saved
+
+6. **Transcript Available**
+   - Tavus sends `application.transcription_ready` webhook
+   - Backend stores transcript in memory
+   - Results page polls `/api/tavus/conversation/:id/transcript`
 
 ## 🔧 API Endpoints
 
@@ -229,6 +251,21 @@ GET http://localhost:3001/api/tavus/replicas
 POST http://localhost:3001/api/tavus/conversation/conv_abc123/end
 ```
 
+### Tavus Webhook (Transcript + Recording)
+```http
+POST http://localhost:3001/api/tavus/webhook
+```
+
+### Get Transcript
+```http
+GET http://localhost:3001/api/tavus/conversation/conv_abc123/transcript
+```
+
+### Get Recording (Optional)
+```http
+GET http://localhost:3001/api/tavus/conversation/conv_abc123/recording
+```
+
 ## 🎨 Features
 
 ### ✅ Implemented
@@ -239,6 +276,8 @@ POST http://localhost:3001/api/tavus/conversation/conv_abc123/end
 - ✅ AI-powered conversations
 - ✅ Microphone and camera controls
 - ✅ Demo mode for testing
+- ✅ Transcript capture (webhook + Tavus API fallback)
+- ✅ Interview Results page (conversation view + JSON log)
 - ✅ Responsive UI
 - ✅ Error handling
 - ✅ Session management
@@ -270,6 +309,12 @@ netstat -ano | findstr :3001
 - Confirm `TAVUS_API_KEY` is valid
 - Ensure replica is fully trained and active
 - Check replica ID is correct
+
+### Transcript not available
+- Verify `TAVUS_CALLBACK_URL` is a public HTTPS URL
+- Check if your tunnel shows an ngrok warning page (ERR_NGROK_6024)
+- The backend also tries Tavus API fallback; wait 30-120 seconds
+- Ensure the interview was ended cleanly
 
 ### Camera/microphone not working
 - Allow browser permissions for camera/mic

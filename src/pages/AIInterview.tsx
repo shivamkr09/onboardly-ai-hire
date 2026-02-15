@@ -47,6 +47,62 @@ const AIInterview = () => {
   const [tabChangeWarningCount, setTabChangeWarningCount] = useState(0);
   const [interviewCancelled, setInterviewCancelled] = useState(false);
 
+  const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  const downloadTextFile = (filename: string, content: string) => {
+    const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  };
+
+  const downloadJsonFile = (filename: string, data: unknown) => {
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  };
+
+  const formatTranscriptToText = (transcript: { role: string; content: string }[]) => {
+    return transcript.map((entry) => `${entry.role}: ${entry.content}`).join("\n");
+  };
+
+  const fetchConversationArtifacts = async (activeConversationId: string) => {
+    if (!activeConversationId || DEMO_MODE) {
+      return;
+    }
+
+    // Quick check if transcript is already available (e.g. fast webhook)
+    try {
+      const response = await fetch(`${API_URL}/api/tavus/conversation/${activeConversationId}/transcript`);
+      if (response.ok) {
+        const data = await response.json();
+        if (Array.isArray(data.transcript)) {
+          localStorage.setItem(`transcript-${activeConversationId}`, JSON.stringify(data.transcript));
+        }
+      }
+    } catch {
+      // Transcript not ready yet — the results page will poll for it
+    }
+
+    // Navigate to results page — it handles polling and display
+    const jobTitle = localStorage.getItem("jobTitle") || "Interview";
+    const candidateName = localStorage.getItem("candidateName") || "Candidate";
+    navigate(
+      `/interview/results?conversationId=${encodeURIComponent(activeConversationId)}&jobTitle=${encodeURIComponent(jobTitle)}&candidateName=${encodeURIComponent(candidateName)}`
+    );
+  };
+
   // Load job details from localStorage and generate questions using Claude
   useEffect(() => {
     const loadJobDetailsAndGenerateQuestions = async () => {
@@ -224,6 +280,8 @@ const AIInterview = () => {
 
   // End interview session
   const endInterview = async () => {
+    const activeConversationId = conversationId;
+
     if (conversationId && !DEMO_MODE) {
       try {
         await fetch(`${API_URL}/api/tavus/conversation/${conversationId}/end`, {
@@ -246,14 +304,20 @@ const AIInterview = () => {
     setServerUrl("");
     setRoomName("");
     setConversationId("");
-    
+
     if (interviewCancelled) {
       toast.error("Interview was cancelled due to violation of rules.");
-    } else {
-      toast.success("Interview completed!");
+      setTimeout(() => navigate("/jobs"), 2000);
+      return;
     }
-    
-    setTimeout(() => navigate("/jobs"), 2000);
+
+    toast.success("Interview completed!");
+
+    if (activeConversationId && !DEMO_MODE) {
+      await fetchConversationArtifacts(activeConversationId);
+    } else {
+      setTimeout(() => navigate("/jobs"), 2000);
+    }
   };
 
   const nextQuestion = () => {
