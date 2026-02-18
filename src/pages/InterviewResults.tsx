@@ -1,13 +1,14 @@
 import { useState, useEffect } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
-import { ArrowLeft, Download, FileText, FileJson, Copy, Check, Loader2, User, Bot } from "lucide-react";
+import { ArrowLeft, Download, FileText, FileJson, Copy, Check, Loader2, User, Bot, Star, BarChart3, Send } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Badge } from "@/components/ui/badge";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
 import { toast } from "sonner";
+import { Textarea } from "@/components/ui/textarea";
 
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:3001";
 
@@ -16,18 +17,31 @@ interface TranscriptEntry {
   content: string;
 }
 
+interface EvaluationResult {
+  [key: string]: unknown;
+}
+
 const InterviewResults = () => {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const conversationId = searchParams.get("conversationId");
   const jobTitle = searchParams.get("jobTitle") || "Interview";
   const candidateName = searchParams.get("candidateName") || "Candidate";
+  const jobApplicationId = searchParams.get("jobApplicationId") || "";
 
   const [transcript, setTranscript] = useState<TranscriptEntry[] | null>(null);
   const [loading, setLoading] = useState(true);
   const [copied, setCopied] = useState(false);
   const [pollCount, setPollCount] = useState(0);
   const [pollStatus, setPollStatus] = useState("");
+
+  // Evaluation state
+  const [evaluation, setEvaluation] = useState<EvaluationResult | null>(null);
+  const [evaluating, setEvaluating] = useState(false);
+  const [evalError, setEvalError] = useState("");
+  const [evalPrompt, setEvalPrompt] = useState(
+    "Grade the interview transcript with a focus on technical depth, clarity, and communication quality."
+  );
 
   const maxPolls = 40; // 40 × 3s = 120s (Tavus can take 1-2 minutes to process)
 
@@ -105,6 +119,68 @@ const InterviewResults = () => {
       cancelled = true;
     };
   }, [conversationId]);
+
+  // // Format transcript into plain text for evaluation API
+  // const formatTranscriptText = (t: TranscriptEntry[]): string => {
+  //   return t
+  //     .filter((e) => e.role !== "system")
+  //     .map((e) => {
+  //       const label = e.role === "user" ? "Candidate" : "Interviewer";
+  //       return `${label}: ${e.content}`;
+  //     })
+  //     .join("\n\n");
+  // };
+
+  // // Trigger evaluation when transcript becomes available
+  // const triggerEvaluation = async (transcriptData?: TranscriptEntry[], customPrompt?: string) => {
+  //   const t = transcriptData || transcript;
+  //   if (!t || t.length === 0) return;
+
+  //   const appId = jobApplicationId || localStorage.getItem("jobApplicationId") || "";
+  //   if (!appId) {
+  //     setEvalError("No job application ID found. Evaluation requires a valid application.");
+  //     return;
+  //   }
+
+  //   setEvaluating(true);
+  //   setEvalError("");
+
+  //   try {
+  //     const transcriptText = formatTranscriptText(t);
+  //     const response = await fetch(`https://onboardly-web-app-adeubbfrgghmb8e8.southindia-01.azurewebsites.net/api/evaluate-interview`, {
+  //       method: "POST",
+  //       headers: { "Content-Type": "application/json" },
+  //       body: JSON.stringify({
+  //         jobApplicationId: parseInt(appId, 10),
+  //         transcript: transcriptText,
+  //         prompt: customPrompt || evalPrompt,
+  //       }),
+  //     });
+
+  //     if (!response.ok) {
+  //       const errText = await response.text();
+  //       throw new Error(errText || `Evaluation failed (${response.status})`);
+  //     }
+
+  //     const data = await response.json();
+  //     setEvaluation(data);
+  //     toast.success("Interview evaluation complete!");
+  //   } catch (err: unknown) {
+  //     const message = err instanceof Error ? err.message : "Evaluation failed";
+  //     console.error("Evaluation error:", message);
+  //     setEvalError(message);
+  //     toast.error("Failed to evaluate interview");
+  //   } finally {
+  //     setEvaluating(false);
+  //   }
+  // };
+
+  // // Auto-trigger evaluation when transcript first loads
+  // useEffect(() => {
+  //   if (transcript && transcript.length > 0 && !evaluation && !evaluating && !evalError) {
+  //     triggerEvaluation(transcript);
+  //   }
+  // }, [transcript]);
 
   const downloadTextFile = () => {
     if (!transcript) return;
@@ -327,12 +403,107 @@ const InterviewResults = () => {
               </Button>
             </div>
 
-            {/* Tabs: Conversation / JSON */}
-            <Tabs defaultValue="conversation" className="w-full">
+            {/* Tabs: Conversation / JSON / Evaluation */}
+            <Tabs defaultValue="evaluation" className="w-full">
               <TabsList className="mb-4">
+                <TabsTrigger value="evaluation">AI Evaluation</TabsTrigger>
                 <TabsTrigger value="conversation">Conversation</TabsTrigger>
                 <TabsTrigger value="json">JSON Log</TabsTrigger>
               </TabsList>
+
+              {/* Evaluation View */}
+              <TabsContent value="evaluation">
+                <div className="space-y-4">
+                  {/* Evaluation Result */}
+                  {evaluating && (
+                    <Card>
+                      <CardContent className="flex flex-col items-center justify-center py-12 gap-4">
+                        <Loader2 className="h-8 w-8 animate-spin text-primary" />
+                        <div className="text-center">
+                          <p className="text-lg font-medium">Analyzing Interview...</p>
+                          <p className="text-sm text-muted-foreground mt-1">
+                            AI is evaluating the transcript for technical depth, clarity, and communication.
+                          </p>
+                        </div>
+                      </CardContent>
+                    </Card>
+                  )}
+
+                  {evalError && !evaluating && (
+                    <Card className="border-destructive/50">
+                      <CardContent className="py-6">
+                        <div className="text-center space-y-3">
+                          <p className="text-destructive font-medium">Evaluation Error</p>
+                          <p className="text-sm text-muted-foreground">{evalError}</p>
+                          {/* <Button variant="outline" onClick={() => triggerEvaluation()}>
+                            Retry Evaluation
+                          </Button> */}
+                        </div>
+                      </CardContent>
+                    </Card>
+                  )}
+
+                  {evaluation && !evaluating && (
+                    <Card>
+                      <CardHeader>
+                        <CardTitle className="flex items-center gap-2 text-lg">
+                          <BarChart3 className="h-5 w-5 text-primary" />
+                          Evaluation Summary
+                        </CardTitle>
+                        <CardDescription>
+                          AI-generated assessment for {candidateName} — {jobTitle}
+                        </CardDescription>
+                      </CardHeader>
+                      <CardContent>
+                        <ScrollArea className="max-h-[500px]">
+                          <div className="prose prose-sm dark:prose-invert max-w-none">
+                            {typeof evaluation === "string" ? (
+                              <p className="whitespace-pre-wrap">{evaluation}</p>
+                            ) : (
+                              <pre className="bg-muted rounded-lg p-4 text-sm font-mono whitespace-pre-wrap break-words">
+                                {JSON.stringify(evaluation, null, 2)}
+                              </pre>
+                            )}
+                          </div>
+                        </ScrollArea>
+                      </CardContent>
+                    </Card>
+                  )}
+
+                  {/* Custom Prompt Re-evaluate */}
+                  <Card>
+                    <CardHeader>
+                      <CardTitle className="text-base flex items-center gap-2">
+                        <Star className="h-4 w-4" />
+                        Re-evaluate with Custom Prompt
+                      </CardTitle>
+                      <CardDescription>
+                        Adjust the grading criteria and re-run the AI evaluation.
+                      </CardDescription>
+                    </CardHeader>
+                    <CardContent className="space-y-3">
+                      <Textarea
+                        value={evalPrompt}
+                        onChange={(e) => setEvalPrompt(e.target.value)}
+                        rows={3}
+                        placeholder="Enter grading criteria..."
+                        className="resize-none"
+                      />
+                      {/* <Button
+                        onClick={() => triggerEvaluation(undefined, evalPrompt)}
+                        disabled={evaluating || !evalPrompt.trim()}
+                      >
+                        {evaluating ? (
+                          <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                        ) : (
+                          <Send className="mr-2 h-4 w-4" />
+                        )}
+                        {evaluating ? "Evaluating..." : "Re-evaluate"}
+                      </Button> */}
+                    </CardContent>
+                  </Card>
+                </div>
+              </TabsContent>
 
               {/* Conversation View */}
               <TabsContent value="conversation">

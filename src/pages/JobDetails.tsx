@@ -71,6 +71,16 @@ const JobDetails = () => {
         setIsEligible(true);
         setSubmitted(true);
         
+        // Try to extract jobApplicationId from response
+        try {
+          const responseData = await response.clone().json();
+          if (responseData?.jobApplicationId) {
+            localStorage.setItem("jobApplicationId", String(responseData.jobApplicationId));
+          }
+        } catch {
+          // Response may not be JSON — that's fine
+        }
+        
         // Store candidate and job information in localStorage for interview
         localStorage.setItem("candidateName", form.Name);
         localStorage.setItem("candidateEmail", form.Email);

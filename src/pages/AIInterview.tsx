@@ -98,8 +98,28 @@ const AIInterview = () => {
     // Navigate to results page — it handles polling and display
     const jobTitle = localStorage.getItem("jobTitle") || "Interview";
     const candidateName = localStorage.getItem("candidateName") || "Candidate";
+    const jobApplicationId = localStorage.getItem("jobApplicationId") || "";
+
+    // Save pre-interview details to backend
+    try {
+      await fetch(
+        "https://onboardly-web-app-adeubbfrgghmb8e8.southindia-01.azurewebsites.net/api/ApplicationEvaluation/save-pre-interview-details",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            conversationId: activeConversationId,
+            jobApplicationId: jobApplicationId ? parseInt(jobApplicationId, 10) : 0,
+          }),
+        }
+      );
+      console.log("[Interview] Pre-interview details saved:", activeConversationId, jobApplicationId);
+    } catch (err) {
+      console.warn("[Interview] Failed to save pre-interview details:", err);
+    }
+
     navigate(
-      `/interview/results?conversationId=${encodeURIComponent(activeConversationId)}&jobTitle=${encodeURIComponent(jobTitle)}&candidateName=${encodeURIComponent(candidateName)}`
+      `/interview/results?conversationId=${encodeURIComponent(activeConversationId)}&jobTitle=${encodeURIComponent(jobTitle)}&candidateName=${encodeURIComponent(candidateName)}&jobApplicationId=${encodeURIComponent(jobApplicationId)}`
     );
   };
 

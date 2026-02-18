@@ -313,7 +313,7 @@ app.post('/api/interview/start', async (req, res) => {
   }
 });
 
-app.post('/api/tavus/webhook', (req, res) => {
+app.post('/api/tavus/webhook', async(req, res) => {
   const { event_type: eventType, conversation_id: conversationId, properties } = req.body || {};
 
   if (!eventType || !conversationId) {
@@ -325,6 +325,23 @@ app.post('/api/tavus/webhook', (req, res) => {
     if (Array.isArray(transcript)) {
       transcriptStore.set(conversationId, transcript);
     }
+    const response = await fetch(
+      'https://onboardly-web-app-adeubbfrgghmb8e8.southindia-01.azurewebsites.net/api/ApplicationEvaluation/evaluate-summary',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          conversationId,
+          transcript,
+          prompt: 'Grade the interview transcript with a focus on technical depth, clarity, and communication quality.',
+        }),
+      }
+    );
+    
+
+    console.log(JSON.stringify(response))
+
+
   }
 
   if (eventType === 'application.recording_ready') {
@@ -457,7 +474,7 @@ Return ONLY a valid JSON array of strings - no additional text, markdown, or for
         'anthropic-version': '2023-06-01',
       },
       body: JSON.stringify({
-        model: 'claude-sonnet-4-5',
+        model: 'claude-opus-4-5',
         max_tokens: 1024,
         messages: [{ role: 'user', content: prompt }],
       }),
@@ -493,7 +510,6 @@ Return ONLY a valid JSON array of strings - no additional text, markdown, or for
     });
   }
 });
-
 // Error handling middleware
 app.use((err, req, res, next) => {
   console.error('Server error:', err);
