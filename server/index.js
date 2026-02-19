@@ -2,14 +2,22 @@ import express from 'express';
 import cors from 'cors';
 import dotenv from 'dotenv';
 import { AccessToken } from 'livekit-server-sdk';
+import { Redis } from '@upstash/redis';
 
 dotenv.config();
 
 const app = express();
 const PORT = process.env.PORT || 3001;
 
-const transcriptStore = new Map();
-const recordingStore = new Map();
+// Upstash Redis for persistent storage (survives server restarts)
+const redis = new Redis({
+  url: process.env.UPSTASH_REDIS_REST_URL,
+  token: process.env.UPSTASH_REDIS_REST_TOKEN,
+});
+
+const TRANSCRIPT_PREFIX = 'transcript:';
+const RECORDING_PREFIX = 'recording:';
+const TTL_SECONDS = 60 * 60 * 24 * 7; // 7 days
 
 // Middleware
 app.use(cors());
@@ -314,6 +322,7 @@ app.post('/api/interview/start', async (req, res) => {
 });
 
 app.post('/api/tavus/webhook', async(req, res) => {
+  console.log('Received Tavus webhook:', JSON.stringify(req.body));
   const { event_type: eventType, conversation_id: conversationId, properties } = req.body || {};
 
   if (!eventType || !conversationId) {
@@ -323,7 +332,7 @@ app.post('/api/tavus/webhook', async(req, res) => {
   if (eventType === 'application.transcription_ready') {
     const transcript = properties?.transcript;
     if (Array.isArray(transcript)) {
-      transcriptStore.set(conversationId, transcript);
+      await redis.set(`${TRANSCRIPT_PREFIX}${conversationId}`, JSON.stringify(transcript), { ex: TTL_SECONDS });
     }
     const response = await fetch(
       'https://onboardly-web-app-adeubbfrgghmb8e8.southindia-01.azurewebsites.net/api/ApplicationEvaluation/evaluate-summary',
@@ -332,7 +341,7 @@ app.post('/api/tavus/webhook', async(req, res) => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           conversationId,
-          transcript,
+          transcript: JSON.stringify(transcript),
           prompt: 'Grade the interview transcript with a focus on technical depth, clarity, and communication quality.',
         }),
       }
@@ -345,10 +354,10 @@ app.post('/api/tavus/webhook', async(req, res) => {
   }
 
   if (eventType === 'application.recording_ready') {
-    recordingStore.set(conversationId, {
+    await redis.set(`${RECORDING_PREFIX}${conversationId}`, JSON.stringify({
       s3_key: properties?.s3_key,
       properties,
-    });
+    }), { ex: TTL_SECONDS });
   }
 
   return res.json({ status: 'ok' });
@@ -357,8 +366,9 @@ app.post('/api/tavus/webhook', async(req, res) => {
 app.get('/api/tavus/conversation/:conversationId/transcript', async (req, res) => {
   const { conversationId } = req.params;
 
-  // 1. Check in-memory webhook store first
-  const transcript = transcriptStore.get(conversationId);
+  // 1. Check Redis cache first
+  const cached = await redis.get(`${TRANSCRIPT_PREFIX}${conversationId}`);
+  const transcript = cached ? (typeof cached === 'string' ? JSON.parse(cached) : cached) : null;
   if (transcript) {
     console.log(`[Transcript] Returning cached transcript for ${conversationId}`);
     return res.json({ conversationId, transcript });
@@ -377,7 +387,7 @@ app.get('/api/tavus/conversation/:conversationId/transcript', async (req, res) =
     // Check for transcript in conversation response
     if (conversation.transcript && Array.isArray(conversation.transcript) && conversation.transcript.length > 0) {
       // Cache it for future requests
-      transcriptStore.set(conversationId, conversation.transcript);
+      await redis.set(`${TRANSCRIPT_PREFIX}${conversationId}`, JSON.stringify(conversation.transcript), { ex: TTL_SECONDS });
       console.log(`[Transcript] Got transcript from Tavus API for ${conversationId} (${conversation.transcript.length} entries)`);
       return res.json({ conversationId, transcript: conversation.transcript });
     }
@@ -388,7 +398,7 @@ app.get('/api/tavus/conversation/:conversationId/transcript', async (req, res) =
       if (transcriptData && (Array.isArray(transcriptData) || transcriptData.transcript)) {
         const t = Array.isArray(transcriptData) ? transcriptData : transcriptData.transcript;
         if (t && t.length > 0) {
-          transcriptStore.set(conversationId, t);
+          await redis.set(`${TRANSCRIPT_PREFIX}${conversationId}`, JSON.stringify(t), { ex: TTL_SECONDS });
           console.log(`[Transcript] Got transcript from Tavus transcript endpoint for ${conversationId}`);
           return res.json({ conversationId, transcript: t });
         }
@@ -410,9 +420,10 @@ app.get('/api/tavus/conversation/:conversationId/transcript', async (req, res) =
   }
 });
 
-app.get('/api/tavus/conversation/:conversationId/recording', (req, res) => {
+app.get('/api/tavus/conversation/:conversationId/recording', async (req, res) => {
   const { conversationId } = req.params;
-  const recording = recordingStore.get(conversationId);
+  const cached = await redis.get(`${RECORDING_PREFIX}${conversationId}`);
+  const recording = cached ? (typeof cached === 'string' ? JSON.parse(cached) : cached) : null;
 
   if (!recording) {
     return res.status(404).json({ error: 'Recording not ready' });
