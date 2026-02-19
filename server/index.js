@@ -348,7 +348,7 @@ app.post('/api/tavus/webhook', async(req, res) => {
     );
     
 
-    console.log(JSON.stringify(response))
+   console.log(`Line 351:${JSON.stringify(response)}`)
 
 
   }
@@ -390,21 +390,6 @@ app.get('/api/tavus/conversation/:conversationId/transcript', async (req, res) =
       await redis.set(`${TRANSCRIPT_PREFIX}${conversationId}`, JSON.stringify(conversation.transcript), { ex: TTL_SECONDS });
       console.log(`[Transcript] Got transcript from Tavus API for ${conversationId} (${conversation.transcript.length} entries)`);
       return res.json({ conversationId, transcript: conversation.transcript });
-    }
-
-    // Try the dedicated transcript endpoint if available
-    try {
-      const transcriptData = await callTavusAPI(`/conversations/${conversationId}/transcript`);
-      if (transcriptData && (Array.isArray(transcriptData) || transcriptData.transcript)) {
-        const t = Array.isArray(transcriptData) ? transcriptData : transcriptData.transcript;
-        if (t && t.length > 0) {
-          await redis.set(`${TRANSCRIPT_PREFIX}${conversationId}`, JSON.stringify(t), { ex: TTL_SECONDS });
-          console.log(`[Transcript] Got transcript from Tavus transcript endpoint for ${conversationId}`);
-          return res.json({ conversationId, transcript: t });
-        }
-      }
-    } catch (e) {
-      console.log(`[Transcript] Tavus transcript endpoint not available: ${e.message}`);
     }
 
     // Conversation ended but transcript not yet ready

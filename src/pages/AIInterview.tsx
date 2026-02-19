@@ -73,29 +73,12 @@ const AIInterview = () => {
     URL.revokeObjectURL(url);
   };
 
-  const formatTranscriptToText = (transcript: { role: string; content: string }[]) => {
-    return transcript.map((entry) => `${entry.role}: ${entry.content}`).join("\n");
-  };
-
   const fetchConversationArtifacts = async (activeConversationId: string) => {
     if (!activeConversationId || DEMO_MODE) {
       return;
     }
 
-    // Quick check if transcript is already available (e.g. fast webhook)
-    try {
-      const response = await fetch(`${API_URL}/api/tavus/conversation/${activeConversationId}/transcript`);
-      if (response.ok) {
-        const data = await response.json();
-        if (Array.isArray(data.transcript)) {
-          localStorage.setItem(`transcript-${activeConversationId}`, JSON.stringify(data.transcript));
-        }
-      }
-    } catch {
-      // Transcript not ready yet — the results page will poll for it
-    }
-
-    // Navigate to results page — it handles polling and display
+    // Navigate to results page
     const jobTitle = localStorage.getItem("jobTitle") || "Interview";
     const candidateName = localStorage.getItem("candidateName") || "Candidate";
     const jobApplicationId = localStorage.getItem("jobApplicationId") || "";
@@ -118,9 +101,7 @@ const AIInterview = () => {
       console.warn("[Interview] Failed to save pre-interview details:", err);
     }
 
-    navigate(
-      `/interview/results?conversationId=${encodeURIComponent(activeConversationId)}&jobTitle=${encodeURIComponent(jobTitle)}&candidateName=${encodeURIComponent(candidateName)}&jobApplicationId=${encodeURIComponent(jobApplicationId)}`
-    );
+    navigate('/jobs');
   };
 
   // Load job details from localStorage and generate questions using Claude
