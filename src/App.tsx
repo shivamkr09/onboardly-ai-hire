@@ -11,6 +11,7 @@ import Admin from "./pages/Admin";
 import PostJob from "./pages/PostJob";
 import MCQInterview from "./pages/MCQInterview";
 import AIInterview from "./pages/AIInterview";
+import InterviewResults from "./pages/InterviewResults";
 import NotFound from "./pages/NotFound";
 
 const queryClient = new QueryClient();
@@ -30,6 +31,7 @@ const App = () => (
           <Route path="/admin/post-job" element={<PostJob />} />
           <Route path="/interview/mcq" element={<MCQInterview />} />
           <Route path="/interview/ai" element={<AIInterview />} />
+          <Route path="/interview/results" element={<InterviewResults />} />
           {/* ADD ALL CUSTOM ROUTES ABOVE THE CATCH-ALL "*" ROUTE */}
           <Route path="*" element={<NotFound />} />
         </Routes>
